@@ -2,15 +2,17 @@
  * Picks the pixel ratio from measured frame rate.
  *
  * Every step down is a trial: if the frame rate doesn't improve, resolution wasn't the
- * bottleneck (e.g. iOS Low Power Mode caps at 30fps), so the sharper picture comes back.
+ * bottleneck, so the sharper picture comes back. Frame rates are judged against what the
+ * browser allows: Low Power Mode and Chrome's Energy Saver cap every page at 30fps.
  * Once frames are smooth for a while it cautiously steps back up.
  */
 
 const STEP = 0.25;
 const WINDOW_SEC = 2;
-const SLOW_FPS = 52;
-const VERY_SLOW_FPS = 28;
-const SMOOTH_FPS = 57;
+const FULL_FPS = 60;
+const SLOW_SHARE = 0.87;
+const VERY_SLOW_SHARE = 0.47;
+const SMOOTH_SHARE = 0.95;
 const MIN_GAIN = 1.08;
 const STARTUP_SETTLE_SEC = 2;
 const CHANGE_SETTLE_SEC = 0.5;
@@ -26,12 +28,15 @@ export interface AdaptiveResolution {
   sample(frameSec: number): boolean;
   /** Update the limits (e.g. window moved to another display) while keeping any reduction. */
   setRange(min: number, max: number): void;
+  /** Tell it how many frames per second the browser hands out at most. */
+  setFrameCap(fps: number): void;
 }
 
-export function createAdaptiveResolution(initialMin: number, initialMax: number): AdaptiveResolution {
+export function createAdaptiveResolution(initialMin: number, initialMax: number, start = initialMax): AdaptiveResolution {
   let max = initialMax;
   let min = initialMin;
-  let dpr = max;
+  let dpr = start;
+  let frameCap = FULL_FPS;
 
   let settle = STARTUP_SETTLE_SEC;
   let windowSec = 0;
@@ -56,6 +61,8 @@ export function createAdaptiveResolution(initialMin: number, initialMax: number)
   }
 
   function evaluate(fps: number): boolean {
+    if (fps > frameCap * 1.1) frameCap = FULL_FPS; // the cap was lifted, e.g. plugged in again
+
     if (trial) {
       const { fromDpr, fromFps } = trial;
       trial = null;
@@ -69,7 +76,7 @@ export function createAdaptiveResolution(initialMin: number, initialMax: number)
       slowWindows = 1;
     }
 
-    if (fps < SLOW_FPS) {
+    if (fps < frameCap * SLOW_SHARE) {
       smoothSec = 0;
       slowWindows++;
       if (slowWindows < 2) return false;
@@ -78,12 +85,12 @@ export function createAdaptiveResolution(initialMin: number, initialMax: number)
       // A recent raise caused this: wait longer before trying that again
       if (sinceRaise < 20) raiseWait = Math.min(MAX_WAIT_SEC, raiseWait * 2);
       trial = { fromDpr: dpr, fromFps: fps };
-      return change(dpr - (fps < VERY_SLOW_FPS ? STEP * 2 : STEP));
+      return change(dpr - (fps < frameCap * VERY_SLOW_SHARE ? STEP * 2 : STEP));
     }
 
     slowWindows = 0;
     struggling = false;
-    if (fps < SMOOTH_FPS) {
+    if (fps < frameCap * SMOOTH_SHARE) {
       smoothSec = 0;
       return false;
     }
@@ -116,6 +123,11 @@ export function createAdaptiveResolution(initialMin: number, initialMax: number)
       windowSec = 0;
       windowFrames = 0;
       return evaluate(fps);
+    },
+    setFrameCap(fps) {
+      frameCap = Math.min(FULL_FPS, fps);
+      struggling = false;
+      slowWindows = 0;
     },
     setRange(nextMin, nextMax) {
       if (nextMin === min && nextMax === max) return;

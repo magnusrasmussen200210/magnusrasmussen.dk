@@ -30,10 +30,8 @@ import { createHud } from './ui/hud';
 import { renderWebGLFallback } from './ui/fallback';
 import { createStatsReadout } from './ui/stats';
 
-/** Auto starts on Light when a full frame costs more than this (ms) at top resolution... */
-const SLOW_START_FRAME_MS = 20;
-/** ...and switches to it during play when frames stay slow and cost more than this. */
-const SLOW_PLAY_FRAME_MS = 15;
+/** Share of each frame's time drawing may take; the rest is for game logic, the browser and heat. */
+const FRAME_BUDGET = 0.8;
 
 function printDevToolsGreeting(): void {
   console.log(
@@ -1281,13 +1279,14 @@ async function boot(): Promise<void> {
   let hudTelemetryAccum = 0;
   let warmUpSec = 0;
   let steadyFrames = 0;
-  let switchingQuality = false;
+  let paused = false;
   let frameCost: number | null = null;
-  let nextCostCheck = 0;
+  let frameCap = 60;
+  let nextSlowCheck = 0;
 
   function animate(now: number): void {
     requestAnimationFrame(animate);
-    if (pageHidden || contextLost || switchingQuality) {
+    if (pageHidden || contextLost || paused) {
       lastTime = now;
       return;
     }
@@ -1299,18 +1298,12 @@ async function boot(): Promise<void> {
     elapsed += dt;
 
     if (worldRevealed) {
-      stats?.update(rawDt, () => ({ quality: `${quality.mode}/${appliedLevel}`, dpr: resolution.dpr, frameCost }));
+      stats?.update(rawDt, () => ({ quality: `${quality.mode}/${appliedLevel}`, dpr: resolution.dpr, frameCost, frameCap }));
       if (resolution.sample(rawDt)) applyResolution();
-      if (quality.mode === 'auto' && appliedLevel === 'high' && resolution.struggling && now > nextCostCheck) {
-        // Measure before judging: a 30fps cap from Low Power Mode looks slow too, but costs little per frame
-        nextCostCheck = now + 120_000;
-        frameCost = measureFrameCost();
-        if (frameCost > SLOW_PLAY_FRAME_MS) {
-          quality.markSlow();
-          hud.showToast('Switched to lighter graphics for smoother frames');
-          void syncQuality();
-          return;
-        }
+      if (resolution.struggling && now > nextSlowCheck) {
+        nextSlowCheck = now + 60_000;
+        void checkSlowFrames();
+        return;
       }
     }
 
@@ -1832,6 +1825,7 @@ async function boot(): Promise<void> {
       }
     }
     resolution = createAdaptiveResolution(...dprRange());
+    resolution.setFrameCap(frameCap);
     applyResolution();
     drawWholeWorld();
     hud.setQuality(quality.mode, appliedLevel);
@@ -1839,13 +1833,51 @@ async function boot(): Promise<void> {
 
   /** Brings the world to the chosen level; the last picture stays on screen while shaders compile. */
   async function syncQuality(): Promise<void> {
-    if (switchingQuality) return;
-    switchingQuality = true;
+    if (paused) return;
+    paused = true;
     try {
       while (appliedLevel !== quality.level) await applyQuality(quality.level);
     } finally {
-      switchingQuality = false;
+      paused = false;
     }
+  }
+
+  /**
+   * Measures how often the browser hands out frames when nothing is drawn. Battery savers cap
+   * every page at 30fps, which says nothing about how fast the device is.
+   */
+  async function measureFrameCap(): Promise<void> {
+    const times: number[] = [];
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(function tick(now) {
+        times.push(now);
+        if (times.length < 9) requestAnimationFrame(tick);
+        else resolve();
+      });
+    });
+    const gaps = times.slice(1).map((time, i) => time - times[i]).sort((a, b) => a - b);
+    frameCap = THREE.MathUtils.clamp(Math.round(1000 / gaps[4]), 24, 60);
+    resolution.setFrameCap(frameCap);
+  }
+
+  /** Frames stay slow and resolution can't fix it: find out whether the device is really to blame. */
+  async function checkSlowFrames(): Promise<void> {
+    if (paused) return;
+    paused = true;
+    try {
+      await measureFrameCap();
+      frameCost = measureFrameCost();
+    } finally {
+      paused = false;
+    }
+    if (quality.mode !== 'auto' || appliedLevel !== 'high' || frameCost < frameBudget()) return;
+    quality.markSlow();
+    hud.showToast('Switched to lighter graphics for smoother frames');
+    void syncQuality();
+  }
+
+  function frameBudget(): number {
+    return (1000 / frameCap) * FRAME_BUDGET;
   }
 
   /** Cost of one finished frame in ms. Reading a pixel back makes the GPU's share count too. */
@@ -1863,17 +1895,36 @@ async function boot(): Promise<void> {
     return best;
   }
 
+  /** Behind the loader: find the sharpest High that fits the frame budget, or fall back to Light. */
+  async function fitToDevice(): Promise<void> {
+    frameCost = measureFrameCost();
+    if (frameCost < frameBudget()) return;
+
+    await loadingStep(0.9, 'Tuning for your device');
+    const [min, max] = dprRange();
+    resolution = createAdaptiveResolution(min, max, min);
+    applyResolution();
+    const floorCost = measureFrameCost();
+    if (floorCost > frameBudget()) {
+      frameCost = floorCost;
+      quality.markSlow();
+      await applyQuality('light');
+      return;
+    }
+
+    // Cost grows with the pixel count, so interpolate between the two measurements
+    const perPixel = Math.max(0.001, (frameCost - floorCost) / Math.max(0.01, max * max - min * min));
+    const fit = Math.sqrt(min * min + (frameBudget() - floorCost) / perPixel);
+    resolution = createAdaptiveResolution(min, max, THREE.MathUtils.clamp(Math.floor(fit * 4) / 4, min, max));
+    resolution.setFrameCap(frameCap);
+    applyResolution();
+  }
+
   camera.position.copy(introCamPos);
   camera.lookAt(introLookAt);
   await applyQuality(quality.level);
-  if (quality.mode === 'auto' && appliedLevel === 'high') {
-    frameCost = measureFrameCost();
-    if (frameCost > SLOW_START_FRAME_MS) {
-      quality.markSlow();
-      await loadingStep(0.9, 'Tuning for your device');
-      await applyQuality('light');
-    }
-  }
+  await measureFrameCap();
+  if (quality.mode === 'auto' && appliedLevel === 'high') await fitToDevice();
   await loadingStep(1, 'Ready');
 
   // The phone may have been rotated while the world was being built

@@ -5,6 +5,8 @@ export interface StatsInfo {
   dpr: number;
   /** Measured cost of one full frame in ms, or null when it wasn't measured. */
   frameCost: number | null;
+  /** Most frames per second the browser hands out right now. */
+  frameCap: number;
 }
 
 export interface StatsReadout {
@@ -29,9 +31,9 @@ export function createStatsReadout(gl: WebGLRenderingContext | WebGL2RenderingCo
       elapsed += frameSec;
       if (elapsed < 1) return;
       const worst = Math.max(...frames) * 1000;
-      const { quality, dpr, frameCost } = info();
+      const { quality, dpr, frameCost, frameCap } = info();
       el.textContent =
-        `${Math.round(frames.length / elapsed)} fps · worst ${Math.round(worst)} ms\n` +
+        `${Math.round(frames.length / elapsed)} of ${frameCap} fps · worst ${Math.round(worst)} ms\n` +
         `${quality} · res ${dpr} · cost ${frameCost === null ? '–' : `${frameCost.toFixed(1)} ms`}\n` +
         `${window.innerWidth}×${window.innerHeight} @${window.devicePixelRatio} · ${gpu}`;
       frames = [];

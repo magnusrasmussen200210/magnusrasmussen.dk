@@ -13,7 +13,7 @@ const RETEST_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
 interface StoredQuality {
   mode: QualityMode;
   /** When Auto last found this device too slow for High. */
-  slowSince: number | null;
+  tooSlowAt: number | null;
 }
 
 function isMode(value: unknown): value is QualityMode {
@@ -25,10 +25,10 @@ function read(): StoredQuality {
     const raw = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '{}');
     return {
       mode: isMode(raw.mode) ? raw.mode : 'auto',
-      slowSince: typeof raw.slowSince === 'number' ? raw.slowSince : null
+      tooSlowAt: typeof raw.tooSlowAt === 'number' ? raw.tooSlowAt : null
     };
   } catch {
-    return { mode: 'auto', slowSince: null };
+    return { mode: 'auto', tooSlowAt: null };
   }
 }
 
@@ -57,8 +57,8 @@ export function createQualitySettings(): QualitySettings {
     stored.mode = preview;
     persist = false;
   }
-  if (stored.slowSince !== null && Date.now() - stored.slowSince > RETEST_AFTER_MS) {
-    stored.slowSince = null;
+  if (stored.tooSlowAt !== null && Date.now() - stored.tooSlowAt > RETEST_AFTER_MS) {
+    stored.tooSlowAt = null;
   }
 
   return {
@@ -67,7 +67,7 @@ export function createQualitySettings(): QualitySettings {
     },
     get level() {
       if (stored.mode !== 'auto') return stored.mode;
-      return stored.slowSince === null ? 'high' : 'light';
+      return stored.tooSlowAt === null ? 'high' : 'light';
     },
     setMode(mode) {
       stored.mode = mode;
@@ -75,7 +75,7 @@ export function createQualitySettings(): QualitySettings {
       write(stored);
     },
     markSlow() {
-      stored.slowSince = Date.now();
+      stored.tooSlowAt = Date.now();
       if (persist) write(stored);
     }
   };
