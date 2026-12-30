@@ -20,12 +20,20 @@ import { createTimeTrial } from './world/timeTrial';
 import { createSignpost } from './world/signpost';
 import { createSpools } from './world/spools';
 import { createWeather, type WeatherMode } from './world/weather';
+import { createContactShadow } from './world/contactShadow';
 import { createMapMarkers, type MapMarkerId } from './world/mapMarkers';
 import { createAdaptiveResolution } from './engine/adaptiveResolution';
+import { createQualitySettings, type QualityLevel } from './engine/quality';
 import { compileBoringProcess, recalculateMetrics } from './engine/processCompiler';
 import { createSoundscape } from './audio/soundscape';
 import { createHud } from './ui/hud';
 import { renderWebGLFallback } from './ui/fallback';
+import { createStatsReadout } from './ui/stats';
+
+/** Auto starts on Light when a full frame costs more than this (ms) at top resolution... */
+const SLOW_START_FRAME_MS = 20;
+/** ...and switches to it during play when frames stay slow and cost more than this. */
+const SLOW_PLAY_FRAME_MS = 15;
 
 function printDevToolsGreeting(): void {
   console.log(
@@ -159,8 +167,17 @@ async function boot(): Promise<void> {
   const isSafari =
     /^((?!chrome|android).)*safari/i.test(navigator.userAgent) ||
     /iPad|iPhone|iPod/.test(navigator.userAgent);
-  const maxDpr = isCoarsePointer ? 1.5 : 2;
-  const resolution = createAdaptiveResolution(Math.min(window.devicePixelRatio || 1, maxDpr));
+  const quality = createQualitySettings();
+  let appliedLevel: QualityLevel = quality.level;
+
+  function dprRange(): [min: number, max: number] {
+    const deviceDpr = window.devicePixelRatio || 1;
+    if (appliedLevel === 'light') return [Math.min(0.75, deviceDpr), Math.min(1, deviceDpr)];
+    const max = Math.min(deviceDpr, isCoarsePointer ? 1.5 : 2);
+    return [Math.min(1, max), max];
+  }
+
+  let resolution = createAdaptiveResolution(...dprRange());
 
   // Throws without WebGL; start() then shows the fallback
   const renderer = new THREE.WebGLRenderer({
@@ -277,6 +294,8 @@ async function boot(): Promise<void> {
   const mapMarkers = createMapMarkers(scene);
   const sound = createSoundscape();
   const destinationMarker = createDestinationMarker(scene);
+  const contactShadow = createContactShadow(scene);
+  const stats = createStatsReadout(renderer.getContext());
 
   await loadingStep(0.8, 'Lighting the coast');
 
@@ -300,7 +319,7 @@ async function boot(): Promise<void> {
   }
 
   // Application State
-  const TIME_ORDER: TimeOfDayPreset[] = ['golden', 'morning', 'noon', 'twilight'];
+  const TIME_ORDER: TimeOfDayPreset[] = ['golden', 'morning', 'twilight'];
   const WEATHER_ORDER: WeatherMode[] = ['clear', 'rain', 'fog'];
   let timeIndex = 0;
   let weatherIndex = 0;
@@ -525,7 +544,6 @@ async function boot(): Promise<void> {
     const niceName: Record<TimeOfDayPreset, string> = {
       golden: 'Golden Hour · West Jutland',
       morning: 'Morning Mist · North Sea',
-      noon: 'Crisp Nordic Noon',
       twilight: 'Nordic Blue-Hour Twilight · Stars & Workshop Lit'
     };
     hud.showToast(niceName[preset]);
@@ -756,6 +774,11 @@ async function boot(): Promise<void> {
     },
     onToggleMapMode() {
       toggleMapMode();
+    },
+    onSetQuality(mode) {
+      quality.setMode(mode);
+      hud.setQuality(mode, quality.level);
+      void syncQuality();
     },
     onCycleWeather() {
       cycleWeather();
@@ -1222,7 +1245,7 @@ async function boot(): Promise<void> {
   function handleResize(): void {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
-    resolution.setMax(Math.min(window.devicePixelRatio || 1, maxDpr));
+    resolution.setRange(...dprRange());
     applyResolution();
   }
 
@@ -1258,10 +1281,13 @@ async function boot(): Promise<void> {
   let hudTelemetryAccum = 0;
   let warmUpSec = 0;
   let steadyFrames = 0;
+  let switchingQuality = false;
+  let frameCost: number | null = null;
+  let nextCostCheck = 0;
 
   function animate(now: number): void {
     requestAnimationFrame(animate);
-    if (pageHidden || contextLost) {
+    if (pageHidden || contextLost || switchingQuality) {
       lastTime = now;
       return;
     }
@@ -1272,7 +1298,21 @@ async function boot(): Promise<void> {
     lastTime = now;
     elapsed += dt;
 
-    if (worldRevealed && resolution.sample(rawDt)) applyResolution();
+    if (worldRevealed) {
+      stats?.update(rawDt, () => ({ quality: `${quality.mode}/${appliedLevel}`, dpr: resolution.dpr, frameCost }));
+      if (resolution.sample(rawDt)) applyResolution();
+      if (quality.mode === 'auto' && appliedLevel === 'high' && resolution.struggling && now > nextCostCheck) {
+        // Measure before judging: a 30fps cap from Low Power Mode looks slow too, but costs little per frame
+        nextCostCheck = now + 120_000;
+        frameCost = measureFrameCost();
+        if (frameCost > SLOW_PLAY_FRAME_MS) {
+          quality.markSlow();
+          hud.showToast('Switched to lighter graphics for smoother frames');
+          void syncQuality();
+          return;
+        }
+      }
+    }
 
     // 1. Gather Movement Input
     let forward = joyForward;
@@ -1672,6 +1712,7 @@ async function boot(): Promise<void> {
     });
     loom.update(dt, elapsed);
     destinationMarker.update(dt);
+    contactShadow.update(magnus);
     updateHoverAndProximity(dt);
 
     // 6b. Update 3D-Projected Brass Focus Reticle for the single hovered/nearby hotspot
@@ -1753,17 +1794,17 @@ async function boot(): Promise<void> {
     }
   }
 
-  /**
-   * Compiles every shader and draws the whole world once, including what is behind the camera,
-   * so the first look around doesn't stall on shaders and uploads.
-   */
-  async function warmUpWorld(): Promise<void> {
+  /** Compiles every shader up front, without blocking where the browser supports it. */
+  async function compileWorld(): Promise<void> {
     // Shaders are compiled per output colour space, so target the composer like real frames do
     renderer.setRenderTarget(composer ? composer.readBuffer : null);
     const compiled = renderer.compileAsync(scene, camera);
     renderer.setRenderTarget(null);
     await Promise.race([compiled, new Promise((resolve) => window.setTimeout(resolve, 5000))]);
+  }
 
+  /** Draws everything once, also what is behind the camera, so the first look around doesn't stall on uploads. */
+  function drawWholeWorld(): void {
     const culled: THREE.Object3D[] = [];
     scene.traverse((obj) => {
       if (!obj.frustumCulled) return;
@@ -1774,7 +1815,65 @@ async function boot(): Promise<void> {
     for (const obj of culled) obj.frustumCulled = true;
   }
 
-  await warmUpWorld();
+  async function applyQuality(level: QualityLevel): Promise<void> {
+    const high = level === 'high';
+    appliedLevel = level;
+    atmosphere.setShadows(high);
+    contactShadow.setEnabled(!high);
+    loom.setRefractiveGlass(high);
+    if (bloomPass) bloomPass.enabled = high;
+    await compileWorld();
+
+    // Resizing clears the canvas, so it happens right before the redraw
+    if (composer) {
+      for (const target of [composer.renderTarget1, composer.renderTarget2]) {
+        target.samples = high ? rtSamples : Math.min(2, rtSamples);
+        target.dispose();
+      }
+    }
+    resolution = createAdaptiveResolution(...dprRange());
+    applyResolution();
+    drawWholeWorld();
+    hud.setQuality(quality.mode, appliedLevel);
+  }
+
+  /** Brings the world to the chosen level; the last picture stays on screen while shaders compile. */
+  async function syncQuality(): Promise<void> {
+    if (switchingQuality) return;
+    switchingQuality = true;
+    try {
+      while (appliedLevel !== quality.level) await applyQuality(quality.level);
+    } finally {
+      switchingQuality = false;
+    }
+  }
+
+  /** Cost of one finished frame in ms. Reading a pixel back makes the GPU's share count too. */
+  function measureFrameCost(): number {
+    const gl = renderer.getContext();
+    const pixel = new Uint8Array(4);
+    const deadline = performance.now() + 400;
+    let best = Infinity;
+    for (let i = 0; i < 8 && performance.now() < deadline; i++) {
+      const begin = performance.now();
+      renderFrame();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      best = Math.min(best, performance.now() - begin);
+    }
+    return best;
+  }
+
+  camera.position.copy(introCamPos);
+  camera.lookAt(introLookAt);
+  await applyQuality(quality.level);
+  if (quality.mode === 'auto' && appliedLevel === 'high') {
+    frameCost = measureFrameCost();
+    if (frameCost > SLOW_START_FRAME_MS) {
+      quality.markSlow();
+      await loadingStep(0.9, 'Tuning for your device');
+      await applyQuality('light');
+    }
+  }
   await loadingStep(1, 'Ready');
 
   // The phone may have been rotated while the world was being built

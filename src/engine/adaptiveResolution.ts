@@ -20,21 +20,24 @@ const MAX_WAIT_SEC = 300;
 
 export interface AdaptiveResolution {
   readonly dpr: number;
+  /** True while frames stay slow and resolution has nothing left to give. */
+  readonly struggling: boolean;
   /** Feed one frame duration in seconds. Returns true when `dpr` changed. */
   sample(frameSec: number): boolean;
-  /** Update the ceiling (e.g. window moved to another display) while keeping any reduction. */
-  setMax(max: number): void;
+  /** Update the limits (e.g. window moved to another display) while keeping any reduction. */
+  setRange(min: number, max: number): void;
 }
 
-export function createAdaptiveResolution(initialMax: number): AdaptiveResolution {
+export function createAdaptiveResolution(initialMin: number, initialMax: number): AdaptiveResolution {
   let max = initialMax;
-  let min = Math.min(1, max);
+  let min = initialMin;
   let dpr = max;
 
   let settle = STARTUP_SETTLE_SEC;
   let windowSec = 0;
   let windowFrames = 0;
   let slowWindows = 0;
+  let struggling = false;
 
   let trial: { fromDpr: number; fromFps: number } | null = null;
   let retryIn = 0;
@@ -69,7 +72,9 @@ export function createAdaptiveResolution(initialMax: number): AdaptiveResolution
     if (fps < SLOW_FPS) {
       smoothSec = 0;
       slowWindows++;
-      if (slowWindows < 2 || retryIn > 0 || dpr <= min) return false;
+      if (slowWindows < 2) return false;
+      struggling = retryIn > 0 || dpr <= min;
+      if (struggling) return false;
       // A recent raise caused this: wait longer before trying that again
       if (sinceRaise < 20) raiseWait = Math.min(MAX_WAIT_SEC, raiseWait * 2);
       trial = { fromDpr: dpr, fromFps: fps };
@@ -77,6 +82,7 @@ export function createAdaptiveResolution(initialMax: number): AdaptiveResolution
     }
 
     slowWindows = 0;
+    struggling = false;
     if (fps < SMOOTH_FPS) {
       smoothSec = 0;
       return false;
@@ -90,6 +96,9 @@ export function createAdaptiveResolution(initialMax: number): AdaptiveResolution
   return {
     get dpr() {
       return dpr;
+    },
+    get struggling() {
+      return struggling;
     },
     sample(frameSec) {
       // Tab switches and one-off stalls say nothing about steady performance
@@ -108,12 +117,12 @@ export function createAdaptiveResolution(initialMax: number): AdaptiveResolution
       windowFrames = 0;
       return evaluate(fps);
     },
-    setMax(nextMax) {
-      if (nextMax === max) return;
+    setRange(nextMin, nextMax) {
+      if (nextMin === min && nextMax === max) return;
       // An unfinished trial hasn't earned its reduction yet
       const reduction = max - (trial ? trial.fromDpr : dpr);
       max = nextMax;
-      min = Math.min(1, max);
+      min = nextMin;
       trial = null;
       windowSec = 0;
       windowFrames = 0;

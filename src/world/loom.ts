@@ -30,6 +30,8 @@ export interface LoomSystem {
   isBurstActive: () => boolean;
   resolveHeldPacket: (recordId: string, decision: 'approve' | 'reject') => void;
   setHoveredTower: (index: number | null) => void;
+  /** Refractive glass redraws the whole scene behind it; plain glass is just transparent. */
+  setRefractiveGlass: (refractive: boolean) => void;
   update: (dt: number, time: number) => void;
 }
 
@@ -1579,6 +1581,9 @@ export function createLoom(scene: THREE.Scene): LoomSystem {
     isBurstActive,
     resolveHeldPacket,
     setHoveredTower,
+    setRefractiveGlass(refractive) {
+      glassMat.transmission = refractive ? 0.52 : 0;
+    },
     update
   };
 }

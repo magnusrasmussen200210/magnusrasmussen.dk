@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import { LANDMARKS, MAGNUS_PROFILE, PROCESS_PRESETS } from '../data/magnusData';
 import { recalculateMetrics } from '../engine/processCompiler';
+import type { QualityLevel, QualityMode } from '../engine/quality';
 
 export type SecretId = 'tie' | 'thread' | 'stitch' | 'tt' | 'radio' | 'spools';
 
@@ -36,6 +37,7 @@ export interface HudCallbacks {
   onToggleLoomPreview?: (showChaos: boolean) => void;
   onToggleMapMode?: () => void;
   onCycleWeather?: () => void;
+  onSetQuality?: (mode: QualityMode) => void;
 }
 
 export interface HudController {
@@ -67,6 +69,7 @@ export interface HudController {
   unlockSecret: (secretId: SecretId) => void;
   setMapMode: (active: boolean) => void;
   setWeatherLabel: (mode: 'clear' | 'rain' | 'fog') => void;
+  setQuality: (mode: QualityMode, level: QualityLevel) => void;
 }
 
 interface AuditTickerItem {
@@ -83,7 +86,6 @@ interface AuditTickerItem {
 const TIME_LABELS: Record<TimeOfDayPreset, string> = {
   golden: 'Golden Hour',
   morning: 'Morning Mist',
-  noon: 'Crisp Noon',
   twilight: 'Nordic Twilight'
 };
 
@@ -156,7 +158,7 @@ const GUIDE_CONTROLS: readonly GuideControlSpec[] = [
   { keys: 'B · S-Works Shiv', desc: 'Mount TT bike, rail dunes & launch airtime jumps' },
   { keys: 'Space · Jump / Bunny-Hop', desc: 'Hop over dunes on foot or pop airtime on the Shiv' },
   { keys: 'E · Inspect', desc: 'Open nearby artifacts, projects & architecture labs' },
-  { keys: 'T · Time of Day', desc: 'Cycle Golden Hour, Morning Mist, Noon & Twilight' },
+  { keys: 'T · Time of Day', desc: 'Cycle Golden Hour, Morning Mist & Twilight' },
   { keys: "Tab · Bird's-Eye Map", desc: 'Ascend to architectural overview & click any dune' },
   { keys: 'R · Coastal Weather', desc: 'Cycle Clear sky, Passing Rain & North Sea Fog' },
   { keys: 'P · Photo Mode', desc: 'Hide all HUD chrome & save clean PNG wallpapers' },
@@ -886,6 +888,16 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudContro
         </div>
 
         <section class="rt-guide-section">
+          <div class="rt-section-label" id="rt-quality-label">GRAPHICS</div>
+          <div class="rt-guide-actions" role="group" aria-labelledby="rt-quality-label">
+            <button type="button" class="rt-ghost-btn rt-btn-sm" data-quality="auto">Auto</button>
+            <button type="button" class="rt-ghost-btn rt-btn-sm" data-quality="high">High</button>
+            <button type="button" class="rt-ghost-btn rt-btn-sm" data-quality="light">Light</button>
+          </div>
+          <span class="rt-guide-desc" id="rt-quality-desc"></span>
+        </section>
+
+        <section class="rt-guide-section">
           <div class="rt-guide-secrets-head">
             <span class="rt-section-label">${SECRETS_MANIFEST.length} HIDDEN SECRETS</span>
             <span class="rt-mono rt-guide-secrets-count" id="rt-guide-secrets-count">0 / ${SECRETS_MANIFEST.length} FOUND</span>
@@ -990,6 +1002,8 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudContro
   const guideMusicBtn = root.querySelector<HTMLButtonElement>('#rt-guide-music')!;
   const guideWeatherBtn = root.querySelector<HTMLButtonElement>('#rt-guide-weather')!;
   const guideWeatherLabelEl = root.querySelector<HTMLElement>('#rt-guide-weather-label')!;
+  const qualityBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-quality]'));
+  const qualityDescEl = root.querySelector<HTMLElement>('#rt-quality-desc')!;
   const guideSecretsCountEl = root.querySelector<HTMLElement>('#rt-guide-secrets-count')!;
   const guideSecretsListEl = root.querySelector<HTMLElement>('#rt-guide-secrets-list')!;
 
@@ -2196,6 +2210,9 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudContro
   guideWeatherBtn.addEventListener('click', () => {
     callbacks.onCycleWeather?.();
   });
+  for (const btn of qualityBtns) {
+    btn.addEventListener('click', () => callbacks.onSetQuality?.(btn.dataset.quality as QualityMode));
+  }
 
   // Layered Escape closes ONLY the top-most open layer:
   // Photo Mode -> Guide/Note/CV modal -> Hotspot card -> Loom studio
@@ -2508,6 +2525,18 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudContro
       guideWeatherBtn.classList.toggle('is-active', mode !== 'clear');
       railWeatherLabelEl.textContent = `Weather · ${label}`;
       railWeatherBtn.classList.toggle('is-active', mode !== 'clear');
+    },
+
+    setQuality(mode: QualityMode, level: QualityLevel): void {
+      for (const btn of qualityBtns) {
+        const active = btn.dataset.quality === mode;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+      const levelText =
+        level === 'high' ? 'full shadows, glow and glass' : 'softer details for smoother frames on this device';
+      qualityDescEl.textContent =
+        mode === 'auto' ? `Auto picked ${level === 'high' ? 'High' : 'Light'}: ${levelText}.` : `${levelText[0].toUpperCase()}${levelText.slice(1)}.`;
     }
   };
 }

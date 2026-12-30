@@ -12,6 +12,7 @@ export interface AtmosphereSystem {
   fogColor: THREE.Color;
   fogDensity: number;
   sunLight: THREE.DirectionalLight;
+  setShadows(enabled: boolean): void;
   update(dt: number, time: number, focusPos: THREE.Vector3): void;
 }
 
@@ -30,7 +31,6 @@ function mood(
 const moods = {
   golden: mood(-0.15, 0.145, 0xffd49d, 0xaac7e2, 0xfce0cb, 0.0085, 3.2, 1.65, 0.44, 0.88, 0xdcb98f),
   morning: mood(0.39, 0.21, 0xffe1cf, 0xb5cce4, 0xf5dfda, 0.013, 2.45, 1.76, 0.66, 0.78, 0xd6bfa6),
-  noon: mood(-0.38, 1.12, 0xfff6df, 0x85bee9, 0xd8e9f4, 0.0068, 2.85, 1.46, 0.34, 0.88, 0xdec9a8),
   twilight: mood(0.17, 0.044, 0xf28d63, 0x1b2b54, 0x9b6472, 0.0098, 1.45, 0.82, 0.42, 0.52, 0x6c4c57)
 };
 
@@ -987,6 +987,13 @@ export function createAtmosphere(scene: THREE.Scene): AtmosphereSystem {
       if (boundRenderer) buildEnvironment(boundRenderer);
     },
     getPreset() { return preset; },
+    setShadows(enabled) {
+      sunLight.castShadow = receiver.visible = enabled;
+      if (!enabled) {
+        sunLight.shadow.map?.dispose();
+        sunLight.shadow.map = null;
+      }
+    },
     update
   };
 }

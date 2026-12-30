@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 export type LandmarkId = 'overlook' | 'workshop' | 'projects' | 'loom';
 
-export type TimeOfDayPreset = 'golden' | 'morning' | 'noon' | 'twilight';
+export type TimeOfDayPreset = 'golden' | 'morning' | 'twilight';
 
 export interface LandmarkDef {
   id: LandmarkId;
