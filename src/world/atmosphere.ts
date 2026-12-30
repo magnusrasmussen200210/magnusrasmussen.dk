@@ -31,7 +31,7 @@ function mood(
 const moods = {
   golden: mood(-0.15, 0.145, 0xffd49d, 0xaac7e2, 0xfce0cb, 0.0085, 3.2, 1.65, 0.44, 0.88, 0xdcb98f),
   morning: mood(0.39, 0.21, 0xffe1cf, 0xb5cce4, 0xf5dfda, 0.013, 2.45, 1.76, 0.66, 0.78, 0xd6bfa6),
-  twilight: mood(0.17, 0.044, 0xf28d63, 0x1b2b54, 0x9b6472, 0.0098, 1.45, 0.82, 0.42, 0.52, 0x6c4c57)
+  twilight: mood(0.17, 0.044, 0xfabd98, 0x5f7dab, 0x99a4c6, 0.0098, 1.45, 0.82, 0.42, 0.52, 0x7d7a8c)
 };
 
 const skyFragment = /* glsl */ `
@@ -77,11 +77,14 @@ const skyFragment = /* glsl */ `
     float mu = clamp(dot(ray,uSunDir),0.0,1.0);
     vec3 sky = mix(uFogColor, uSkyColor, 1.0-exp(-h*4.8));
     sky *= 1.0-0.27*h;
+    // Blue hour: warmth gathers around the sun and leaves the rest of the sky blue
+    float dusk = 1.0 - smoothstep(0.044, 0.12, uSunDir.y);
+    float warmth = mix(1.0, 0.12 + 0.88 * mu * mu * mu, dusk);
     // Subtle volumetric low-sun horizon haze & twilight afterglow
     float lowSun = smoothstep(0.42, 0.04, uSunDir.y);
     float horizonBand = exp(-h * 11.5);
     vec3 warmGlow = mix(uSunColor, vec3(1.0, 0.54, 0.36), smoothstep(0.15, 0.044, uSunDir.y) * 0.58);
-    sky += warmGlow * horizonBand * lowSun * (0.10 + 0.24 * pow(mu, 2.2));
+    sky += warmGlow * horizonBand * lowSun * (0.10 + (0.24 + 0.3 * dusk) * pow(mu, 2.2)) * warmth;
     // Forward scattering and a soft aureole around a sharply resolved disc.
     float g = 0.82;
     float mie = (1.0-g*g) / pow(1.0+g*g-2.0*g*mu,1.5);
@@ -100,8 +103,8 @@ const skyFragment = /* glsl */ `
       float rimDepth = clamp((n - nSun) * 2.1 + 0.35, 0.0, 1.0);
       float underCatch = smoothstep(0.42, 0.04, h) * lowSun;
       vec3 duskRim = mix(uSunColor, vec3(1.0, 0.56, 0.34), smoothstep(0.18, 0.044, uSunDir.y) * 0.65);
-      vec3 silver = uSkyColor*0.54 + uSunColor*(0.30+0.48*n+pow(mu,9.0)*0.44);
-      silver += duskRim * (0.14 + 0.28 * rimDepth) * underCatch * (0.55 + 0.45 * pow(mu, 1.6));
+      vec3 silver = uSkyColor*mix(0.54, 1.0, dusk) + uSunColor*(0.30+0.48*n+pow(mu,9.0)*0.44)*warmth;
+      silver += duskRim * (0.14 + 0.28 * rimDepth) * underCatch * (0.55 + 0.45 * pow(mu, 1.6)) * warmth;
       sky = mix(sky,silver,cloud);
     }
     // Subtle twinkling zenith stars during Nordic blue-hour twilight.
@@ -112,7 +115,7 @@ const skyFragment = /* glsl */ `
       float s2 = starField(gnomonic * 146.0 + 13.7, 0.976, uTime * 1.15) * 0.62;
       float stars = (s1 + s2) * twilightMask * (1.0 - cloud * 0.85);
       vec3 starTint = mix(vec3(0.78, 0.88, 1.0), vec3(1.0, 0.95, 0.84), hash(floor(gnomonic * 82.0) + 7.1));
-      sky += starTint * stars * 1.15;
+      sky += starTint * stars * 1.7;
     }
     sky = pow(max(sky, vec3(0.0)), vec3(2.2));
     sky += above * disc * pow(max(uSunColor, vec3(0.0)), vec3(2.2)) * 4.2;
