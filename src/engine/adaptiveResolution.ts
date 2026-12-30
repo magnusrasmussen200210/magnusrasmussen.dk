@@ -1,0 +1,123 @@
+/**
+ * Picks the pixel ratio from measured frame rate.
+ *
+ * Every step down is a trial: if the frame rate doesn't improve, resolution wasn't the
+ * bottleneck (e.g. iOS Low Power Mode caps at 30fps), so the sharper picture comes back.
+ * Once frames are smooth for a while it cautiously steps back up.
+ */
+
+const STEP = 0.25;
+const WINDOW_SEC = 2;
+const SLOW_FPS = 52;
+const VERY_SLOW_FPS = 28;
+const SMOOTH_FPS = 57;
+const MIN_GAIN = 1.08;
+const STARTUP_SETTLE_SEC = 2;
+const CHANGE_SETTLE_SEC = 0.5;
+const FIRST_RETRY_SEC = 20;
+const FIRST_RAISE_SEC = 15;
+const MAX_WAIT_SEC = 300;
+
+export interface AdaptiveResolution {
+  readonly dpr: number;
+  /** Feed one frame duration in seconds. Returns true when `dpr` changed. */
+  sample(frameSec: number): boolean;
+  /** Update the ceiling (e.g. window moved to another display) while keeping any reduction. */
+  setMax(max: number): void;
+}
+
+export function createAdaptiveResolution(initialMax: number): AdaptiveResolution {
+  let max = initialMax;
+  let min = Math.min(1, max);
+  let dpr = max;
+
+  let settle = STARTUP_SETTLE_SEC;
+  let windowSec = 0;
+  let windowFrames = 0;
+  let slowWindows = 0;
+
+  let trial: { fromDpr: number; fromFps: number } | null = null;
+  let retryIn = 0;
+  let retryWait = FIRST_RETRY_SEC;
+
+  let smoothSec = 0;
+  let raiseWait = FIRST_RAISE_SEC;
+  let sinceRaise = Infinity;
+
+  function change(next: number): boolean {
+    dpr = Math.min(max, Math.max(min, next));
+    settle = CHANGE_SETTLE_SEC;
+    slowWindows = 0;
+    smoothSec = 0;
+    return true;
+  }
+
+  function evaluate(fps: number): boolean {
+    if (trial) {
+      const { fromDpr, fromFps } = trial;
+      trial = null;
+      if (fps < fromFps * MIN_GAIN) {
+        retryIn = retryWait;
+        retryWait = Math.min(MAX_WAIT_SEC, retryWait * 2);
+        return change(fromDpr);
+      }
+      retryWait = FIRST_RETRY_SEC;
+      // It helped; if frames are still slow, keep going without waiting for confirmation
+      slowWindows = 1;
+    }
+
+    if (fps < SLOW_FPS) {
+      smoothSec = 0;
+      slowWindows++;
+      if (slowWindows < 2 || retryIn > 0 || dpr <= min) return false;
+      // A recent raise caused this: wait longer before trying that again
+      if (sinceRaise < 20) raiseWait = Math.min(MAX_WAIT_SEC, raiseWait * 2);
+      trial = { fromDpr: dpr, fromFps: fps };
+      return change(dpr - (fps < VERY_SLOW_FPS ? STEP * 2 : STEP));
+    }
+
+    slowWindows = 0;
+    if (fps < SMOOTH_FPS) {
+      smoothSec = 0;
+      return false;
+    }
+    smoothSec += WINDOW_SEC;
+    if (dpr >= max || smoothSec < raiseWait) return false;
+    sinceRaise = 0;
+    return change(dpr + STEP);
+  }
+
+  return {
+    get dpr() {
+      return dpr;
+    },
+    sample(frameSec) {
+      // Tab switches and one-off stalls say nothing about steady performance
+      if (frameSec <= 0 || frameSec > 0.4) return false;
+      retryIn = Math.max(0, retryIn - frameSec);
+      sinceRaise += frameSec;
+      if (settle > 0) {
+        settle -= frameSec;
+        return false;
+      }
+      windowSec += frameSec;
+      windowFrames++;
+      if (windowSec < WINDOW_SEC) return false;
+      const fps = windowFrames / windowSec;
+      windowSec = 0;
+      windowFrames = 0;
+      return evaluate(fps);
+    },
+    setMax(nextMax) {
+      if (nextMax === max) return;
+      // An unfinished trial hasn't earned its reduction yet
+      const reduction = max - (trial ? trial.fromDpr : dpr);
+      max = nextMax;
+      min = Math.min(1, max);
+      trial = null;
+      windowSec = 0;
+      windowFrames = 0;
+      change(max - reduction);
+    }
+  };
+}

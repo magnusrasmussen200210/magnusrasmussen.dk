@@ -7,7 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import './styles/main.css';
 import type { CompiledWorkflow, InteractiveHotspot, LandmarkId, TimeOfDayPreset } from './types';
 import { LANDMARKS, MAGNUS_PROFILE, PROCESS_PRESETS } from './data/magnusData';
-import { createTerrain, getTerrainHeight } from './world/terrain';
+import { createTerrain, getTerrainHeight, marchTerrain } from './world/terrain';
 import { createAtmosphere } from './world/atmosphere';
 import { createOcean } from './world/ocean';
 import { createGrass } from './world/grass';
@@ -21,6 +21,7 @@ import { createSignpost } from './world/signpost';
 import { createSpools } from './world/spools';
 import { createWeather, type WeatherMode } from './world/weather';
 import { createMapMarkers, type MapMarkerId } from './world/mapMarkers';
+import { createAdaptiveResolution } from './engine/adaptiveResolution';
 import { compileBoringProcess, recalculateMetrics } from './engine/processCompiler';
 import { createSoundscape } from './audio/soundscape';
 import { createHud } from './ui/hud';
@@ -136,7 +137,18 @@ function createDestinationMarker(scene: THREE.Scene) {
   };
 }
 
-function boot(): void {
+/** Advances the loader's red thread, then waits for it to paint before the next heavy build step. */
+function loadingStep(loaded: number, status: string): Promise<void> {
+  document.getElementById('rt-loader')?.style.setProperty('--loaded', String(loaded));
+  const statusEl = document.getElementById('rt-loader-status');
+  if (statusEl) statusEl.textContent = status;
+  return new Promise((resolve) => {
+    if (document.hidden) window.setTimeout(resolve, 0);
+    else requestAnimationFrame(() => window.setTimeout(resolve, 0));
+  });
+}
+
+async function boot(): Promise<void> {
   printDevToolsGreeting();
 
   const canvas = document.getElementById('world-canvas') as HTMLCanvasElement | null;
@@ -148,21 +160,15 @@ function boot(): void {
     /^((?!chrome|android).)*safari/i.test(navigator.userAgent) ||
     /iPad|iPhone|iPod/.test(navigator.userAgent);
   const maxDpr = isCoarsePointer ? 1.5 : 2;
-  let currentDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+  const resolution = createAdaptiveResolution(Math.min(window.devicePixelRatio || 1, maxDpr));
 
-  // Renderer with graceful WebGL fallback
-  let renderer: THREE.WebGLRenderer;
-  try {
-    renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      powerPreference: 'high-performance'
-    });
-  } catch (err) {
-    canvas.style.display = 'none';
-    renderWebGLFallback(hudRoot, err instanceof Error ? err.message : 'WebGL unavailable');
-    return;
-  }
+  // Throws without WebGL; start() then shows the fallback
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    // The scene is antialiased in the composer's render target; the canvas only gets its final copy
+    antialias: false,
+    powerPreference: 'high-performance'
+  });
 
   let contextLost = false;
   canvas.addEventListener('webglcontextlost', (ev) => {
@@ -174,7 +180,7 @@ function boot(): void {
     lastTime = performance.now();
   });
 
-  renderer.setPixelRatio(currentDpr);
+  renderer.setPixelRatio(resolution.dpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -202,27 +208,29 @@ function boot(): void {
 
   try {
     const renderTarget = new THREE.WebGLRenderTarget(
-      Math.max(1, Math.floor(window.innerWidth * currentDpr)),
-      Math.max(1, Math.floor(window.innerHeight * currentDpr)),
+      Math.max(1, Math.floor(window.innerWidth * resolution.dpr)),
+      Math.max(1, Math.floor(window.innerHeight * resolution.dpr)),
       {
         type: supportsFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType,
         samples: rtSamples
       }
     );
     composer = new EffectComposer(renderer, renderTarget);
-    composer.setPixelRatio(currentDpr);
+    composer.setPixelRatio(resolution.dpr);
     composer.setSize(window.innerWidth, window.innerHeight);
 
     const renderPass = new RenderPass(scene, camera);
     bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(
-        Math.max(1, Math.floor(window.innerWidth * (isCoarsePointer ? 0.5 : 1))),
-        Math.max(1, Math.floor(window.innerHeight * (isCoarsePointer ? 0.5 : 1)))
-      ),
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
       0.26,
       0.6,
       1.08
     );
+    if (isCoarsePointer) {
+      // The composer resizes every pass to full resolution, so halve the bloom here
+      const setBloomSize = bloomPass.setSize.bind(bloomPass);
+      bloomPass.setSize = (width, height) => setBloomSize(width * 0.5, height * 0.5);
+    }
     filmicPass = new ShaderPass(FilmicGradeShader);
     const outputPass = new OutputPass();
     composer.addPass(renderPass);
@@ -242,6 +250,7 @@ function boot(): void {
   }
 
   // Build World Systems
+  await loadingStep(0.15, 'Raising the dunes');
   const atmosphere = createAtmosphere(scene);
   atmosphere.buildEnvironment(renderer);
 
@@ -250,9 +259,15 @@ function boot(): void {
 
   const ocean = createOcean(scene);
   const grass = createGrass(scene);
+
+  await loadingStep(0.35, 'Spinning the red thread');
   const thread = createThread(scene);
   const magnus = createMagnusCharacter(scene);
+
+  await loadingStep(0.5, 'Opening the workshop');
   const workshop = createWorkshop(scene);
+
+  await loadingStep(0.65, 'Setting up the projects');
   const projects = createProjects(scene);
   const loom = createLoom(scene);
   const timeTrial = createTimeTrial(scene);
@@ -262,6 +277,8 @@ function boot(): void {
   const mapMarkers = createMapMarkers(scene);
   const sound = createSoundscape();
   const destinationMarker = createDestinationMarker(scene);
+
+  await loadingStep(0.8, 'Lighting the coast');
 
   // Collect all interactive hotspots
   const allHotspots: InteractiveHotspot[] = [
@@ -313,6 +330,8 @@ function boot(): void {
     27 + Math.cos(0.04) * Math.cos(0.24) * 8.6
   );
   const smoothLookAt = new THREE.Vector3(0, spawnY + 1.75, 25.5);
+  const introCamPos = smoothCamPos.clone();
+  const introLookAt = smoothLookAt.clone();
   let lastInteractionTime = performance.now();
   let cameraMode: 'follow' | 'loom' | 'inspect' | 'map' = 'follow';
   let loomOrbitAngle = 0;
@@ -334,7 +353,9 @@ function boot(): void {
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2(99, 99);
   const pointerWorldPos = new THREE.Vector3(999, 0, 999);
+  const hoverGround = new THREE.Vector3();
   let isDragging = false;
+  let dragPointerId = -1;
   let lastPointerPos = { x: 0, y: 0 };
   let pointerMovedDist = 0;
 
@@ -758,6 +779,16 @@ function boot(): void {
     return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
   }
 
+  // Nothing is playable until the loader lifts
+  let worldRevealed = false;
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (!worldRevealed) e.stopImmediatePropagation();
+    },
+    true
+  );
+
   window.addEventListener('keydown', (e) => {
     if (isTypingTarget(e.target)) return;
     lastInteractionTime = performance.now();
@@ -823,22 +854,45 @@ function boot(): void {
 
   window.addEventListener('blur', () => {
     keys.clear();
+    isDragging = false;
   });
+
+  // Fingers don't hover, so a touch ends whatever a mouse was hovering (hybrid laptops).
+  // Capture phase: the joystick stops propagation.
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.pointerType !== 'touch') return;
+      pointerNdc.set(99, 99);
+      pointerWorldPos.set(999, 0, 999);
+      hoveredHotspot = null;
+      loom.setHoveredTower(null);
+      canvas.style.cursor = '';
+    },
+    true
+  );
 
   // Pointer Controls on Canvas
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    // An extra finger must not hijack an orbit in progress
+    if (isDragging && !e.isPrimary) return;
     lastInteractionTime = performance.now();
     isDragging = true;
+    dragPointerId = e.pointerId;
     lastPointerPos = { x: e.clientX, y: e.clientY };
     pointerMovedDist = 0;
   });
 
   window.addEventListener('pointermove', (e) => {
-    pointerNdc.x = (e.clientX / window.innerWidth) * 2 - 1;
-    pointerNdc.y = -(e.clientY / window.innerHeight) * 2 + 1;
+    // Tracking a finger here would leave hover raycasts running forever after it lifts
+    if (e.pointerType !== 'touch') {
+      pointerNdc.x = (e.clientX / window.innerWidth) * 2 - 1;
+      pointerNdc.y = -(e.clientY / window.innerHeight) * 2 + 1;
+    }
 
-    if (isDragging) {
+    // Ignore the joystick thumb while another finger orbits the camera
+    if (isDragging && e.pointerId === dragPointerId) {
       const dx = e.clientX - lastPointerPos.x;
       const dy = e.clientY - lastPointerPos.y;
       pointerMovedDist += Math.hypot(dx, dy);
@@ -855,19 +909,25 @@ function boot(): void {
         targetCameraYaw -= dx * 0.0052;
         targetCameraPitch = THREE.MathUtils.clamp(targetCameraPitch + dy * 0.0042, 0.08, 0.88);
         if (pointerMovedDist > 3) {
-          manualOrbitCooldown = 1.65;
+          manualOrbitCooldown = 0.9;
         }
       }
     }
   });
 
   window.addEventListener('pointerup', (e) => {
-    if (!isDragging) return;
+    if (!isDragging || e.pointerId !== dragPointerId) return;
     isDragging = false;
 
     if (pointerMovedDist < 7 && e.target === canvas) {
+      // A tap with a little finger wobble isn't an orbit: let the camera follow right away
+      manualOrbitCooldown = 0;
       handleWorldClick(e.clientX, e.clientY);
     }
+  });
+
+  window.addEventListener('pointercancel', (e) => {
+    if (e.pointerId === dragPointerId) isDragging = false;
   });
 
   canvas.addEventListener(
@@ -1034,9 +1094,10 @@ function boot(): void {
     if (Math.abs(pointerNdc.x) <= 1 && Math.abs(pointerNdc.y) <= 1) {
       raycaster.setFromCamera(pointerNdc, camera);
 
-      const tHit = raycaster.intersectObject(terrain.mesh, false);
-      if (tHit.length > 0) {
-        pointerWorldPos.copy(tHit[0].point);
+      if (marchTerrain(raycaster.ray, hoverGround)) {
+        pointerWorldPos.copy(hoverGround);
+      } else {
+        pointerWorldPos.set(999, 0, 999);
       }
 
       let hoveredHeldOrb = false;
@@ -1149,27 +1210,23 @@ function boot(): void {
   }
 
   // Resize handler
-  function applyResolution(dprValue: number): void {
-    currentDpr = dprValue;
-    renderer.setPixelRatio(currentDpr);
+  function applyResolution(): void {
+    renderer.setPixelRatio(resolution.dpr);
     renderer.setSize(window.innerWidth, window.innerHeight);
     if (composer) {
-      composer.setPixelRatio(currentDpr);
+      composer.setPixelRatio(resolution.dpr);
       composer.setSize(window.innerWidth, window.innerHeight);
-    }
-    if (bloomPass) {
-      bloomPass.resolution.set(
-        Math.max(1, Math.floor(window.innerWidth * (isCoarsePointer ? 0.5 : 1))),
-        Math.max(1, Math.floor(window.innerHeight * (isCoarsePointer ? 0.5 : 1)))
-      );
     }
   }
 
-  window.addEventListener('resize', () => {
+  function handleResize(): void {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
-    applyResolution(Math.min(window.devicePixelRatio || 1, maxDpr));
-  });
+    resolution.setMax(Math.min(window.devicePixelRatio || 1, maxDpr));
+    applyResolution();
+  }
+
+  window.addEventListener('resize', handleResize);
 
   // Pause rendering completely when browser tab is hidden to save battery & fans
   let pageHidden = document.hidden;
@@ -1179,12 +1236,6 @@ function boot(): void {
       lastTime = performance.now();
     }
   });
-
-  // Dismiss poetic loader quickly so the first 5 seconds hit immediately
-  window.setTimeout(() => {
-    hud.dismissLoader();
-    thread.triggerPulse('all');
-  }, 420);
 
   // Reusable math vectors for 0-alloc render loop
   const desiredCamPos = new THREE.Vector3();
@@ -1205,7 +1256,8 @@ function boot(): void {
   let lastTime = performance.now();
   let elapsed = 0;
   let hudTelemetryAccum = 0;
-  let slowFrameTime = 0;
+  let warmUpSec = 0;
+  let steadyFrames = 0;
 
   function animate(now: number): void {
     requestAnimationFrame(animate);
@@ -1214,21 +1266,13 @@ function boot(): void {
       return;
     }
 
-    const rawDt = (now - lastTime) / 1000;
+    // The first frame timestamp can predate boot's performance.now()
+    const rawDt = Math.max(0, (now - lastTime) / 1000);
     const dt = Math.min(rawDt, 0.05);
     lastTime = now;
     elapsed += dt;
 
-    // Adaptive performance guard: gently step down DPR if sustained FPS < 28fps
-    if (rawDt > 0.036 && rawDt < 0.4 && currentDpr > 1.0) {
-      slowFrameTime += rawDt;
-      if (slowFrameTime > 2.2) {
-        slowFrameTime = 0;
-        applyResolution(Math.max(1.0, Number((currentDpr - 0.25).toFixed(2))));
-      }
-    } else if (rawDt < 0.028) {
-      slowFrameTime = Math.max(0, slowFrameTime - rawDt);
-    }
+    if (worldRevealed && resolution.sample(rawDt)) applyResolution();
 
     // 1. Gather Movement Input
     let forward = joyForward;
@@ -1355,24 +1399,25 @@ function boot(): void {
           reverseTurnTimer = Math.max(0, reverseTurnTimer - dt * 2.5);
         }
 
-        // Wait a beat (0.32s) on sudden 180° reversals so quick micro-turns never slingshot the camera
-        if (!isWideReversal || reverseTurnTimer > 0.32) {
-          const speedWeight = THREE.MathUtils.clamp((magnus.speed - 0.65) / 4.2, 0.2, 1.0);
+        // Wait a beat (0.15s) on sudden 180° reversals so quick micro-turns never slingshot the camera
+        if (!isWideReversal || reverseTurnTimer > 0.15) {
+          const speedWeight = THREE.MathUtils.clamp((magnus.speed - 0.65) / 2.2, 0.35, 1.0);
           const pureStrafe = Math.abs(forward) < 0.15 && Math.abs(right) > 0.2;
           const baseGain = magnus.isRidingBike
-            ? 2.15
-            : 1.05 + 0.55 * magnus.runBlend;
+            ? 3.0
+            : 2.0 + 0.6 * magnus.runBlend;
           const reversalEase = isWideReversal
-            ? THREE.MathUtils.clamp((reverseTurnTimer - 0.32) / 0.55, 0.2, 0.65)
+            ? THREE.MathUtils.clamp((reverseTurnTimer - 0.15) / 0.35, 0.3, 1.0)
             : 1.0;
-          const strafeScale = pureStrafe && !magnus.isRidingBike ? 0.55 : 1.0;
+          // Input is camera-relative, so a held sideways direction circles; keep that circle wide
+          const strafeScale = pureStrafe ? (magnus.isRidingBike ? 0.48 : 0.42) : 1.0;
           const maxRate = magnus.isRidingBike
             ? isWideReversal
-              ? 1.55
-              : 2.15
+              ? 1.9
+              : 3.0
             : isWideReversal
-              ? 0.92
-              : 1.38;
+              ? 1.9
+              : 2.5;
 
           const desiredStep = angleErr * baseGain * speedWeight * reversalEase * strafeScale;
           const clampedStep = THREE.MathUtils.clamp(desiredStep, -maxRate, maxRate);
@@ -1395,7 +1440,7 @@ function boot(): void {
       targetCameraYaw += dt * 0.045;
     }
 
-    cameraYaw = THREE.MathUtils.lerp(cameraYaw, targetCameraYaw, 1 - Math.exp(-dt * 7.5));
+    cameraYaw = THREE.MathUtils.lerp(cameraYaw, targetCameraYaw, 1 - Math.exp(-dt * 10));
     cameraPitch = THREE.MathUtils.lerp(cameraPitch, targetCameraPitch, 1 - Math.exp(-dt * 8));
     cameraDistance = THREE.MathUtils.lerp(cameraDistance, targetCameraDistance, 1 - Math.exp(-dt * 7));
 
@@ -1537,7 +1582,7 @@ function boot(): void {
       }
     }
 
-    const camAlpha = 1 - Math.exp(-dt * (cameraMode === 'inspect' ? 5.8 : 6.8));
+    const camAlpha = 1 - Math.exp(-dt * (cameraMode === 'inspect' ? 5.8 : cameraMode === 'follow' ? 8.5 : 6.8));
     smoothCamPos.lerp(desiredCamPos, camAlpha);
     smoothLookAt.lerp(desiredLookAt, 1 - Math.exp(-dt * 9.0));
 
@@ -1692,9 +1737,76 @@ function boot(): void {
     }
 
     renderFrame();
+
+    // Lift the loader once frames flow steadily behind it, but never hold slow devices back for long
+    if (!worldRevealed) {
+      warmUpSec += rawDt;
+      steadyFrames = rawDt < 0.05 ? steadyFrames + 1 : 0;
+      if (steadyFrames >= 4 || warmUpSec > 1.5) {
+        worldRevealed = true;
+        lastInteractionTime = now;
+        smoothCamPos.copy(introCamPos);
+        smoothLookAt.copy(introLookAt);
+        hud.dismissLoader();
+        thread.triggerPulse('all');
+      }
+    }
   }
 
-  requestAnimationFrame(animate);
+  /**
+   * Compiles every shader and draws the whole world once, including what is behind the camera,
+   * so the first look around doesn't stall on shaders and uploads.
+   */
+  async function warmUpWorld(): Promise<void> {
+    // Shaders are compiled per output colour space, so target the composer like real frames do
+    renderer.setRenderTarget(composer ? composer.readBuffer : null);
+    const compiled = renderer.compileAsync(scene, camera);
+    renderer.setRenderTarget(null);
+    await Promise.race([compiled, new Promise((resolve) => window.setTimeout(resolve, 5000))]);
+
+    const culled: THREE.Object3D[] = [];
+    scene.traverse((obj) => {
+      if (!obj.frustumCulled) return;
+      obj.frustumCulled = false;
+      culled.push(obj);
+    });
+    renderFrame();
+    for (const obj of culled) obj.frustumCulled = true;
+  }
+
+  await warmUpWorld();
+  await loadingStep(1, 'Ready');
+
+  // The phone may have been rotated while the world was being built
+  handleResize();
+  lastTime = performance.now();
+
+  requestAnimationFrame((now) => {
+    try {
+      animate(now);
+    } catch (err) {
+      contextLost = true; // stops the render loop
+      showFallback(err);
+    }
+  });
 }
 
-boot();
+/** Swaps the 3D world for the plain 2D page, so a failure never strands visitors on the loader. */
+function showFallback(err: unknown): void {
+  console.error(err);
+  document.getElementById('rt-loader')?.remove();
+  document.getElementById('world-canvas')?.style.setProperty('display', 'none');
+  const hudRoot = document.getElementById('hud-root');
+  if (hudRoot) renderWebGLFallback(hudRoot, err instanceof Error ? err.message : 'WebGL unavailable');
+}
+
+function start(): void {
+  boot().catch(showFallback);
+}
+
+// Let the loader from index.html paint before the scene build blocks the main thread
+if (document.hidden) {
+  start();
+} else {
+  requestAnimationFrame(() => window.setTimeout(start, 0));
+}

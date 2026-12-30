@@ -400,15 +400,6 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudContro
   let traceSeq = 0;
 
   root.innerHTML = `
-    <!-- Opening Poetic Loader -->
-    <div class="rt-loader" id="rt-loader" aria-live="polite">
-      <div class="rt-loader-inner">
-        <div class="rt-loader-kicker">THE RED THREAD</div>
-        <div class="rt-loader-rule"><span></span></div>
-        <div class="rt-loader-name">MAGNUS RASMUSSEN</div>
-      </div>
-    </div>
-
     <!-- Floating Micro-Toast -->
     <div class="rt-toast" id="rt-toast" role="status" aria-live="polite">
       <span class="rt-toast-dot"></span>
@@ -906,7 +897,8 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudContro
   `;
 
   // Element references
-  const loaderEl = root.querySelector<HTMLElement>('#rt-loader')!;
+  // Lives in index.html so it shows before any script has run
+  const loaderEl = document.getElementById('rt-loader');
   const toastEl = root.querySelector<HTMLElement>('#rt-toast')!;
   const toastTextEl = root.querySelector<HTMLElement>('#rt-toast-text')!;
   const airtimeEl = root.querySelector<HTMLElement>('#rt-airtime-flash')!;
@@ -2394,10 +2386,8 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudContro
     },
 
     dismissLoader(): void {
-      loaderEl.classList.add('is-dismissed');
-      window.setTimeout(() => {
-        loaderEl.style.display = 'none';
-      }, 720);
+      loaderEl?.classList.add('is-dismissed');
+      window.setTimeout(() => loaderEl?.remove(), 850);
     },
 
     showToast,

@@ -34,17 +34,27 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23141312'/%3E%3Cpath d='M10 44 C 22 44, 20 18, 32 18 C 44 18, 42 44, 54 44' fill='none' stroke='%23d93829' stroke-width='6.5' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='18' r='3.5' fill='%23f0c274'/%3E%3C/svg%3E"
     />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
-    />
   </head>
   <body>
     <div id="app">
       <canvas id="world-canvas" aria-label="Interactive 3D coastal dunes world of Magnus Rasmussen"></canvas>
       <div id="hud-root"></div>
+      <div class="rt-loader" id="rt-loader" aria-live="polite">
+        <div class="rt-loader-inner">
+          <div class="rt-loader-kicker">THE RED THREAD</div>
+          <div class="rt-loader-thread" aria-hidden="true">
+            <div class="rt-loader-spun">
+              <svg viewBox="0 0 240 20" fill="none" stroke-linecap="round">
+                <path d="M0 10 Q10 1 20 10 T40 10 T60 10 T80 10 T100 10 T120 10 T140 10 T160 10 T180 10 T200 10 T220 10 T240 10" stroke="#8f1f15" stroke-width="4" />
+                <path d="M0 10 Q10 19 20 10 T40 10 T60 10 T80 10 T100 10 T120 10 T140 10 T160 10 T180 10 T200 10 T220 10 T240 10" stroke="#d93829" stroke-width="4" />
+              </svg>
+            </div>
+            <div class="rt-loader-bead"></div>
+          </div>
+          <div class="rt-loader-name">MAGNUS RASMUSSEN</div>
+          <div class="rt-loader-status" id="rt-loader-status">Walking out to the coast</div>
+        </div>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

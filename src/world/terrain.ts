@@ -112,7 +112,38 @@ export function getTerrainNormal(x: number, z: number, out = new THREE.Vector3()
   return out;
 }
 
+/**
+ * Finds where a ray meets the dunes by marching the heightfield instead of testing all
+ * 105k terrain triangles. Close enough for hover effects; returns false on a miss.
+ */
+export function marchTerrain(ray: THREE.Ray, out: THREE.Vector3): boolean {
+  let near = 0;
+  let far = 0;
+  for (let i = 0; i < 240; i++) {
+    ray.at(far, out);
+    if (Math.abs(out.x) > WORLD_HALF_EXTENT || Math.abs(out.z) > WORLD_HALF_EXTENT) return false;
+    const clearance = out.y - getTerrainHeight(out.x, out.z);
+    if (clearance <= 0) {
+      for (let j = 0; j < 8; j++) {
+        const mid = (near + far) * 0.5;
+        ray.at(mid, out);
+        if (out.y > getTerrainHeight(out.x, out.z)) near = mid;
+        else far = mid;
+      }
+      ray.at(far, out);
+      return true;
+    }
+    if (ray.direction.y >= 0 && out.y > 14) return false;
+    near = far;
+    far += Math.max(0.2, clearance * 0.6);
+  }
+  return false;
+}
+
 export const MAX_FOOTPRINTS = 48;
+
+/** Longest half-axis of a track mark (the tire ellipse in the terrain shader), in metres. */
+const FOOTPRINT_REACH = 0.55;
 
 export interface TerrainSystem {
   mesh: THREE.Mesh;
@@ -149,6 +180,11 @@ export function createTerrain(): TerrainSystem {
   }
   let fpCursor = 0;
 
+  // Only prints still visible reach the shader, packed first, with a box around them so
+  // sand pixels elsewhere skip the loop entirely
+  const visibleFootprints = footprints.map((fp) => fp.clone());
+  const footprintBounds = new THREE.Vector4();
+
   const uniforms = {
     uTime: { value: 0 },
     uSunDir: { value: new THREE.Vector3(0.4, 0.3, -0.85).normalize() },
@@ -156,7 +192,9 @@ export function createTerrain(): TerrainSystem {
     uSkyColor: { value: new THREE.Color('#9bb9d4') },
     uFogColor: { value: new THREE.Color('#dfcdb8') },
     uFogDensity: { value: 0.0085 },
-    uFootprints: { value: footprints }
+    uFootprints: { value: visibleFootprints },
+    uFootprintCount: { value: 0 },
+    uFootprintBounds: { value: footprintBounds }
   };
 
   const material = new THREE.ShaderMaterial({
@@ -184,6 +222,8 @@ export function createTerrain(): TerrainSystem {
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform vec4 uFootprints[${MAX_FOOTPRINTS}];
+      uniform int uFootprintCount;
+      uniform vec4 uFootprintBounds; // minX, minZ, maxX, maxZ
 
       varying vec3 vWorldPos;
       varying vec3 vNormal;
@@ -254,10 +294,14 @@ export function createTerrain(): TerrainSystem {
 
         // Dynamic footprint / tire track impressions
         float trackIndent = 0.0;
+        bool nearTracks = uFootprintCount > 0 &&
+          all(greaterThan(vWorldPos.xz, uFootprintBounds.xy)) &&
+          all(lessThan(vWorldPos.xz, uFootprintBounds.zw));
         for (int i = 0; i < ${MAX_FOOTPRINTS}; i++) {
+          if (!nearTracks || i >= uFootprintCount) break;
           vec4 fp = uFootprints[i];
-          if (fp.z > 0.01) {
-            vec2 d = vWorldPos.xz - fp.xy;
+          vec2 d = vWorldPos.xz - fp.xy;
+          if (dot(d, d) < ${(FOOTPRINT_REACH * FOOTPRINT_REACH).toFixed(4)}) {
             float c = cos(fp.w);
             float s = sin(fp.w);
             vec2 local = vec2(d.x * c - d.y * s, d.x * s + d.y * c);
@@ -353,6 +397,19 @@ export function createTerrain(): TerrainSystem {
         footprints[i].z = Math.max(0, footprints[i].z - 0.00055);
       }
     }
+
+    let count = 0;
+    footprintBounds.set(Infinity, Infinity, -Infinity, -Infinity);
+    for (const fp of footprints) {
+      if (fp.z <= 0.01) continue;
+      visibleFootprints[count++].copy(fp);
+      footprintBounds.x = Math.min(footprintBounds.x, fp.x - FOOTPRINT_REACH);
+      footprintBounds.y = Math.min(footprintBounds.y, fp.y - FOOTPRINT_REACH);
+      footprintBounds.z = Math.max(footprintBounds.z, fp.x + FOOTPRINT_REACH);
+      footprintBounds.w = Math.max(footprintBounds.w, fp.y + FOOTPRINT_REACH);
+    }
+    if (count === 0) footprintBounds.set(0, 0, 0, 0);
+    uniforms.uFootprintCount.value = count;
   }
 
   return { mesh, material, addFootprint, update };
