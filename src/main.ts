@@ -41,7 +41,7 @@ function printDevToolsGreeting(): void {
   );
   console.log(
     `%cHey — glad you opened DevTools.\n` +
-      `Built from scratch with TypeScript, Three.js, procedural Coastal IBL + HDR Bloom, custom GLSL shaders (Gerstner North Sea, 44k wind-interactive marram grass, Mie sky & twilight stars, dune footprints, wool fiber physics), and 100% procedural Web Audio.\n\n` +
+      `Built from scratch with TypeScript, Three.js, procedural Coastal IBL + HDR Bloom, custom GLSL shaders (Gerstner North Sea, wind-interactive marram grass that follows you, Mie sky & twilight stars, dune footprints, wool fiber physics), and 100% procedural Web Audio.\n\n` +
       `Shortcuts: WASD / Click dunes · E = Inspect nearby · Drag = Orbit · B = S-Works Shiv · T = Time of day · M = Sound\n` +
       `Secret: Ride the S-Works Shiv north through the Red Wool Arch to ignite the hidden Red Thread TT segment.\n` +
       `Let's build something real: ${MAGNUS_PROFILE.email}`,
@@ -273,7 +273,7 @@ async function boot(): Promise<void> {
   scene.add(terrain.mesh);
 
   const ocean = createOcean(scene);
-  const grass = createGrass(scene);
+  const grass = createGrass(scene, terrain);
 
   await loadingStep(0.35, 'Spinning the red thread');
   const thread = createThread(scene);
@@ -1814,6 +1814,7 @@ async function boot(): Promise<void> {
     atmosphere.setShadows(high);
     contactShadow.setEnabled(!high);
     loom.setRefractiveGlass(high);
+    grass.setDensity(high ? (isCoarsePointer ? 0.6 : 0.9) : 0.45);
     if (bloomPass) bloomPass.enabled = high;
     await compileWorld();
 

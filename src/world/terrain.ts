@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createMeadowMask } from './meadow';
 
 /**
  * Deterministic West Jutland coastal dunes heightfield.
@@ -140,6 +141,37 @@ export function marchTerrain(ray: THREE.Ray, out: THREE.Vector3): boolean {
   return false;
 }
 
+const TERRAIN_SEGMENTS = 230;
+
+/**
+ * GLSL shared by the sand and the grass, so blades take the light, ground colour and haze of the
+ * dune they stand on.
+ */
+export const duneGlsl = /* glsl */ `
+  const vec3 MID_SAND = vec3(0.80, 0.72, 0.58);
+  const vec3 CREST_SAND = vec3(0.90, 0.84, 0.72);
+  const vec3 MEADOW_GROUND = vec3(0.60, 0.53, 0.31);
+
+  vec2 meadowUv(vec2 xz) {
+    return xz / ${(WORLD_HALF_EXTENT * 2).toFixed(1)} + 0.5;
+  }
+
+  /** Grass thins out towards the wet beach. */
+  float meadowDensity(float mask, float height) {
+    return mask * smoothstep(0.75, 1.7, height);
+  }
+
+  vec3 duneLight(vec3 normal, vec3 sunDir, vec3 sunColor, vec3 skyColor) {
+    float diffuse = clamp((dot(normal, sunDir) + 0.18) / 1.18, 0.0, 1.0);
+    vec3 ambient = mix(vec3(0.32, 0.27, 0.23), skyColor * 0.72, normal.y * 0.5 + 0.5);
+    return ambient * 0.65 + sunColor * diffuse * 1.15;
+  }
+
+  float duneFog(float dist, float density) {
+    return clamp(1.0 - exp(-pow(dist * density, 1.85)), 0.0, 1.0);
+  }
+`;
+
 export const MAX_FOOTPRINTS = 48;
 
 /** Longest half-axis of a track mark (the tire ellipse in the terrain shader), in metres. */
@@ -148,6 +180,9 @@ const FOOTPRINT_REACH = 0.55;
 export interface TerrainSystem {
   mesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
+  /** Terrain mesh as a texture: height, normal x, normal z. */
+  heightMap: THREE.DataTexture;
+  meadowMask: THREE.DataTexture;
   addFootprint: (x: number, z: number, heading: number, isBike?: boolean) => void;
   update: (
     time: number,
@@ -161,7 +196,7 @@ export interface TerrainSystem {
 
 export function createTerrain(): TerrainSystem {
   const size = WORLD_HALF_EXTENT * 2;
-  const segs = 230;
+  const segs = TERRAIN_SEGMENTS;
   const geo = new THREE.PlaneGeometry(size, size, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
@@ -172,6 +207,19 @@ export function createTerrain(): TerrainSystem {
     pos.setY(i, getTerrainHeight(x, z));
   }
   geo.computeVertexNormals();
+
+  const { toHalfFloat } = THREE.DataUtils;
+  const normals = geo.attributes.normal;
+  const heightData = new Uint16Array(pos.count * 4);
+  for (let i = 0; i < pos.count; i++) {
+    heightData[i * 4] = toHalfFloat(pos.getY(i));
+    heightData[i * 4 + 1] = toHalfFloat(normals.getX(i));
+    heightData[i * 4 + 2] = toHalfFloat(normals.getZ(i));
+  }
+  const heightMap = new THREE.DataTexture(heightData, segs + 1, segs + 1, THREE.RGBAFormat, THREE.HalfFloatType);
+  heightMap.minFilter = heightMap.magFilter = THREE.LinearFilter;
+  heightMap.needsUpdate = true;
+  const meadowMask = createMeadowMask();
 
   // Ring buffer of footprints: vec4(x, z, ageOrRadius, heading)
   const footprints: THREE.Vector4[] = [];
@@ -192,6 +240,7 @@ export function createTerrain(): TerrainSystem {
     uSkyColor: { value: new THREE.Color('#9bb9d4') },
     uFogColor: { value: new THREE.Color('#dfcdb8') },
     uFogDensity: { value: 0.0085 },
+    uMeadow: { value: meadowMask },
     uFootprints: { value: visibleFootprints },
     uFootprintCount: { value: 0 },
     uFootprintBounds: { value: footprintBounds }
@@ -221,6 +270,7 @@ export function createTerrain(): TerrainSystem {
       uniform vec3 uSkyColor;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
+      uniform sampler2D uMeadow;
       uniform vec4 uFootprints[${MAX_FOOTPRINTS}];
       uniform int uFootprintCount;
       uniform vec4 uFootprintBounds; // minX, minZ, maxX, maxZ
@@ -228,6 +278,8 @@ export function createTerrain(): TerrainSystem {
       varying vec3 vWorldPos;
       varying vec3 vNormal;
       varying float vHeight;
+
+      ${duneGlsl}
 
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -317,28 +369,24 @@ export function createTerrain(): TerrainSystem {
 
         // Base West Jutland pale golden-oat sand palette
         vec3 wetSand = vec3(0.45, 0.39, 0.31);
-        vec3 midSand = vec3(0.80, 0.72, 0.58);
-        vec3 crestSand = vec3(0.90, 0.84, 0.72);
         vec3 duneShade = vec3(0.67, 0.58, 0.47);
 
         float crestFactor = smoothstep(1.2, 5.5, vHeight);
-        vec3 albedo = mix(midSand, crestSand, crestFactor * 0.65);
+        vec3 albedo = mix(MID_SAND, CREST_SAND, crestFactor * 0.65);
         albedo = mix(albedo, duneShade, (1.0 - ripple) * 0.085 * rippleAmp);
         albedo *= 0.94 + grain * 0.11;
         albedo = mix(wetSand, albedo, dryMask);
+
+        // Grass colours its own ground, and carries the meadow where single blades are too small to draw
+        float meadow = meadowDensity(texture2D(uMeadow, meadowUv(vWorldPos.xz)).r, vHeight);
+        albedo = mix(albedo, MEADOW_GROUND * (0.94 + grain * 0.11), meadow * mix(0.5, 0.85, smoothstep(18.0, 60.0, dist)));
         albedo = mix(albedo, wetSand * 0.78, swashWet * 0.32);
 
         // Darken tracks slightly like disturbed damp sand underneath
         albedo = mix(albedo, wetSand * 0.92, trackIndent * 0.42);
         rippleNormal = normalize(rippleNormal + vec3(0.0, 0.0, trackIndent * 0.22));
 
-        // Wrap-diffuse lighting for warm tactile coastal softness
         float ndotl = dot(rippleNormal, L);
-        float diffuse = clamp((ndotl + 0.18) / 1.18, 0.0, 1.0);
-
-        // Hemisphere ambient (cool Nordic sky + warm sand bounce)
-        float hemi = rippleNormal.y * 0.5 + 0.5;
-        vec3 ambient = mix(vec3(0.32, 0.27, 0.23), uSkyColor * 0.72, hemi);
 
         // Grazing sunlight, animated wet shoreline sheen & quartz sand micro-glints
         vec3 H = normalize(L + V);
@@ -354,13 +402,13 @@ export function createTerrain(): TerrainSystem {
         // Warm rim scatter on dune ridges
         float rim = pow(1.0 - ndotv, 3.2) * max(ndotl, 0.0) * 0.22;
 
-        vec3 color = albedo * (ambient * 0.65 + uSunColor * diffuse * 1.15);
+        // Wrap-diffuse sun, cool Nordic sky + warm sand bounce
+        vec3 color = albedo * duneLight(rippleNormal, L, uSunColor, uSkyColor);
         color += uSunColor * (wetSpec + sparkle + rim);
         color = mix(color, shoreReflect, clamp(shoreFresnel * shoreMask * (0.36 + 0.42 * swashWet), 0.0, 0.72));
 
         // Subtle coastal exponential-squared fog
-        float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.85));
-        color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        color = mix(color, uFogColor, duneFog(dist, uFogDensity));
         color = pow(max(color, vec3(0.0)), vec3(2.2));
 
         gl_FragColor = vec4(color, 1.0);
@@ -412,5 +460,5 @@ export function createTerrain(): TerrainSystem {
     uniforms.uFootprintCount.value = count;
   }
 
-  return { mesh, material, addFootprint, update };
+  return { mesh, material, heightMap, meadowMask, addFootprint, update };
 }
